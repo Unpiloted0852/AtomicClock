@@ -110,6 +110,10 @@ object AutoSync {
                     record(app, "${abs(error)} ms ${if (error > 0) "fast" else "slow"}, corrected")
                 }
                 Result.success()
+            } catch (e: SystemClockSetter.PairingLostException) {
+                record(app, "pairing with Wireless debugging was lost; tap Pair again")
+                PairingSetup.notifyPairingLost(app)
+                Result.success()
             } catch (e: SystemClockSetter.NotSetUpException) {
                 record(app, "setup needed")
                 Result.success()

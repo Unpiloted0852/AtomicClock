@@ -18,7 +18,8 @@ time server (`time.google.com`), and can set the phone's own clock to match it.
 - Up to six world clocks (any of about 70,000 cities, or UTC), each small, medium or
   large, shown as a list or a grid. Add them from the ⋮ menu; long-press one on the main
   screen and drag it to move it above or below the main clock.
-- Checks this repository's releases at launch and offers to install a newer version.
+- Checks this repository's releases (at launch, every few hours while open, and twice a day
+  in the background with a notification) and offers to install a newer version.
 
 ## Why the phone's clock is off at all
 
@@ -35,8 +36,8 @@ and running the time commands with its rights. To get past Android's 2-second ru
 moves the clock 3 seconds away from the true time and then to the true time, so the clock
 is wrong by 3 seconds for a fraction of a second.
 
-The first press of **Set phone clock** walks you through a one-time setup on the phone
-itself. It takes about a minute and needs no computer:
+The first press of **Set phone clock** opens a step-by-step setup screen that ticks each
+step off as you do it. It takes about two minutes and needs no computer:
 
 1. Connect to Wi-Fi.
 2. Turn on **Developer options** (Settings › About phone › tap *Build number* 7 times).
@@ -53,8 +54,9 @@ needs Wi-Fi, because Wireless debugging only runs on Wi-Fi.
 "Set time automatically" must stay on: the app sets the clock through Android's
 automatic time, which Android ignores when that setting is off.
 
-Removing *AtomicClockApp* from Wireless debugging's paired devices, or revoking USB
-debugging authorisations, undoes the pairing; the next press offers the setup again.
+Removing *AtomicClockApp* from Wireless debugging's paired devices, revoking USB
+debugging authorisations, or some phone updates undo the pairing. The app notices, says
+so, and offers **Pair again** (also in Settings › Phone clock), which takes about a minute.
 
 `tools/sync-phone-clock.sh` does the same from a computer over USB, with no setup.
 

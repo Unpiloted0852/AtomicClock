@@ -18,7 +18,6 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -49,12 +48,7 @@ class MainActivity : AppCompatActivity() {
 
     private val updater by lazy { AppUpdater(this) }
 
-    // Setup needs the notification (the pairing code is typed into it), so ask first.
-    private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) PairingSetup.start(this)
-            else Toast.makeText(this, "Setup needs notifications: the pairing code is typed into one.", Toast.LENGTH_LONG).show()
-        }
+    private var lastUpdateCheck = 0L
 
     private val currentServer = TrueTime.SERVER
 
@@ -111,6 +105,10 @@ class MainActivity : AppCompatActivity() {
                     lastPlayedSecond = currentSecond
                 }
             }
+            if (lastUpdateCheck != 0L && SystemClock.elapsedRealtime() - lastUpdateCheck > 6 * 3600_000L) {
+                lastUpdateCheck = SystemClock.elapsedRealtime()
+                checkForUpdate()
+            }
             handler.postDelayed(this, 10)
         }
     }
@@ -151,12 +149,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         fetchAtomicTime()
-        checkForUpdate()
         AutoSync.schedule(this)
+        UpdateCheck.schedule(this)
     }
 
     override fun onResume() {
         super.onResume()
+        // A clock app often stays open for days: check GitHub again every few hours.
+        if (SystemClock.elapsedRealtime() - lastUpdateCheck > 6 * 3600_000L || lastUpdateCheck == 0L) {
+            lastUpdateCheck = SystemClock.elapsedRealtime()
+            checkForUpdate()
+        }
+        // Just finished setup and asked to set the clock.
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        if (prefs.getBoolean(SetupActivity.KEY_SET_AFTER_SETUP, false)) {
+            prefs.edit().putBoolean(SetupActivity.KEY_SET_AFTER_SETUP, false).apply()
+            handler.postDelayed({ setSystemClock() }, 500)
+        }
         // Picks up changes made in Settings.
         worldClocks.show(WorldClockStore.load(this), WorldClockStore.loadLayout(this))
         worldClocks.update(if (isSynced) trueNow() else null)
@@ -242,7 +251,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun setSystemClock() {
         if (!SystemClockSetter.isSetUp(this)) {
-            showSetupDialog()
+            openSetup()
             return
         }
         // With automatic time off, Android ignores the app's time suggestion.
@@ -264,6 +273,7 @@ class MainActivity : AppCompatActivity() {
 
         CoroutineScope(Dispatchers.IO).launch {
             var needsSetup = false
+            var pairingLost = false
             val result = try {
                 // True time, paired with the phone's uptime clock at the same instant,
                 // so the time it takes to apply it does not matter.
@@ -273,6 +283,9 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { setStatus(status) }
                 }
                 null
+            } catch (e: SystemClockSetter.PairingLostException) {
+                pairingLost = true
+                e.message
             } catch (e: SystemClockSetter.NotSetUpException) {
                 needsSetup = true
                 e.message
@@ -286,45 +299,37 @@ class MainActivity : AppCompatActivity() {
                 btnSetClock.text = "Set phone clock"
                 if (needsSetup) {
                     setStatus("One-time setup needed")
-                    showSetupDialog()
+                    openSetup()
+                } else if (pairingLost) {
+                    setStatus("Pairing with Wireless debugging was lost", R.color.status_bad)
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Pair again?")
+                        .setMessage("Wireless debugging no longer accepts Atomic Clock, so it can't set the " +
+                            "clock. This happens if its pairing was removed or after some phone updates. " +
+                            "Pairing again takes about a minute.")
+                        .setPositiveButton("Pair again") { _, _ -> openSetup() }
+                        .setNegativeButton("Not now", null)
+                        .show()
                 } else if (result == null) {
                     Toast.makeText(this@MainActivity, "Phone clock set", Toast.LENGTH_SHORT).show()
                     AutoSync.schedule(this@MainActivity)
                     fetchAtomicTime()
                 } else {
                     setStatus("Clock not set: $result", R.color.status_bad)
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Couldn't set the clock")
+                        .setMessage("$result\n\nCheck that you're on Wi-Fi and try again. If it keeps " +
+                            "failing, pairing again with Wireless debugging usually fixes it.")
+                        .setPositiveButton("OK", null)
+                        .setNeutralButton("Pair again") { _, _ -> openSetup() }
+                        .show()
                 }
             }
         }
     }
 
-    /** Walks the user through pairing the app with Wireless debugging (see PairingSetup). */
-    private fun showSetupDialog() {
-        val devOn = PairingSetup.isDeveloperOptionsOn(this)
-        val wifiOn = PairingSetup.isOnWifi(this)
-        val done = "  ✓"
-        val message = "Android doesn't let apps change the clock, so Atomic Clock does it through " +
-            "Wireless debugging. This one-time setup takes about a minute and needs no computer.\n\n" +
-            "1. Connect to Wi-Fi." + (if (wifiOn) done else "") + "\n\n" +
-            "2. Turn on Developer options: in Settings › About phone, tap \"Build number\" 7 times." +
-            (if (devOn) done else "") + "\n\n" +
-            "3. Tap Start pairing. In Developer options, scroll down to Wireless debugging, " +
-            "turn it on, open it, then tap \"Pair device with pairing code\".\n\n" +
-            "4. Keep that box open, pull down the Atomic Clock notification (expand it if " +
-            "you don't see Enter code), tap Enter code and type the 6-digit code."
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Set up clock setting")
-            .setMessage(message)
-            .setPositiveButton("Start pairing") { _, _ ->
-                if (PairingSetup.needsNotificationPermission(this)) {
-                    notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    PairingSetup.start(this)
-                }
-            }
-            .setNegativeButton("Cancel", null)
-        if (!devOn) dialog.setNeutralButton("About phone") { _, _ -> PairingSetup.openAboutPhone(this) }
-        dialog.show()
+    private fun openSetup() {
+        startActivity(Intent(this, SetupActivity::class.java))
     }
 
     /** Status line and the "Phone clock" card, after each measurement. */

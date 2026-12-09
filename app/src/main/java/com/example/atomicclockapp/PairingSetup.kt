@@ -21,7 +21,8 @@ import androidx.core.app.RemoteInput
 import io.github.muntashirakon.adb.android.AdbMdns
 
 /**
- * One-time setup on the phone itself, no computer needed.
+ * One-time setup on the phone itself, no computer needed. [SetupActivity] walks the
+ * user through it step by step; this holds the pieces.
  *
  * The user turns on Wireless debugging and opens "Pair device with pairing code".
  * That box has to stay open, so the 6-digit code is typed into a reply field on
@@ -35,6 +36,42 @@ object PairingSetup {
     private const val CHANNEL = "adb_setup"
     private const val NOTIFICATION_ID = 1
     internal const val KEY_CODE = "pairing_code"
+
+    private const val PREFS = "settings"
+    private const val KEY_PAIRED_AT = "paired_at"
+    private const val KEY_ERROR = "pair_error"
+    private const val KEY_ERROR_AT = "pair_error_at"
+    private const val KEY_LOST_NOTIFIED = "pairing_lost_notified"
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** When the app was last paired successfully (wall-clock millis), or 0. */
+    fun pairedAt(context: Context) = prefs(context).getLong(KEY_PAIRED_AT, 0L)
+
+    /** The last pairing error and when it happened, or null. */
+    fun lastError(context: Context): Pair<Long, String>? {
+        val p = prefs(context)
+        val msg = p.getString(KEY_ERROR, null) ?: return null
+        return p.getLong(KEY_ERROR_AT, 0L) to msg
+    }
+
+    internal fun recordPairedFromReceiver(context: Context) = recordPaired(context)
+    internal fun recordErrorFromReceiver(context: Context, message: String) = recordError(context, message)
+
+    private fun recordPaired(context: Context) {
+        prefs(context).edit().putLong(KEY_PAIRED_AT, System.currentTimeMillis())
+            .remove(KEY_ERROR).putBoolean(KEY_LOST_NOTIFIED, false).apply()
+    }
+
+    private fun recordError(context: Context, message: String) {
+        prefs(context).edit().putString(KEY_ERROR, message).putLong(KEY_ERROR_AT, System.currentTimeMillis()).apply()
+    }
+
+    fun isWifiDebuggingOn(context: Context) =
+        Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
+
+    fun notificationsAllowed(context: Context) =
+        !needsNotificationPermission(context) && NotificationManagerCompat.from(context).areNotificationsEnabled()
 
     fun isDeveloperOptionsOn(context: Context) =
         Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
@@ -54,11 +91,15 @@ object PairingSetup {
         activity.startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** Posts the code-entry notification and opens Developer options at Wireless debugging. */
-    fun start(activity: Activity) {
-        notify(activity, "Enter the pairing code here",
-            "In Wireless debugging, tap \"Pair device with pairing code\". Keep that box open, " +
-                "then tap Enter code below and type the 6-digit code.", askForCode = true)
+    /** The notification the 6-digit pairing code is typed into. */
+    fun postCodeNotification(context: Context) {
+        notify(context, "Type the pairing code here",
+            "Keep the \"Pair with device\" box open, tap Enter code below, type the 6-digit " +
+                "Wi-Fi pairing code and tap send.", askForCode = true)
+    }
+
+    /** Opens Developer options in its own task (scrolled to Wireless debugging where the phone supports it). */
+    fun openDeveloperOptions(activity: Activity) {
         // Own task, so returning to the app doesn't bring Settings back with it.
         val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -81,7 +122,7 @@ object PairingSetup {
             if (!pair(context, adb, code)) {
                 throw IllegalStateException("Pairing failed. Check the code, and keep the pairing box open while you enter it.")
             }
-            if (!AdbPorts.findConnectPort(context, adb) {}) {
+            if (AdbPorts.findConnectPort(context, adb) {} != AdbPorts.Result.CONNECTED) {
                 throw IllegalStateException("Paired, but couldn't connect. Is Wireless debugging still on?")
             }
             val out = adb.shell("pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS} && echo GRANT_OK")
@@ -113,16 +154,26 @@ object PairingSetup {
         return false
     }
 
+    /** Background check found the pairing gone: say so once, until the next pairing. */
+    fun notifyPairingLost(context: Context) {
+        if (prefs(context).getBoolean(KEY_LOST_NOTIFIED, false)) return
+        prefs(context).edit().putBoolean(KEY_LOST_NOTIFIED, true).apply()
+        notify(context, "Atomic Clock can't set the clock any more",
+            "Its connection to Wireless debugging was removed. Tap to pair again (about a minute).",
+            askForCode = false, openSetup = true)
+    }
+
     @SuppressLint("MissingPermission") // Checked by areNotificationsEnabled()
-    internal fun notify(context: Context, title: String, text: String, askForCode: Boolean) {
+    internal fun notify(context: Context, title: String, text: String, askForCode: Boolean, openSetup: Boolean = askForCode) {
         val nm = context.getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Clock setup", NotificationManager.IMPORTANCE_HIGH)
             )
         }
+        val target = if (openSetup) SetupActivity::class.java else MainActivity::class.java
         val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            context, if (openSetup) 1 else 0, Intent(context, target), PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -159,21 +210,27 @@ class PairingCodeReceiver : BroadcastReceiver() {
             ?.getCharSequence(PairingSetup.KEY_CODE)?.toString()?.filter { it.isDigit() }.orEmpty()
         if (code.length != 6) {
             PairingSetup.notify(app, "That wasn't a 6-digit code",
-                "Type the 6 digits shown under \"Wi-Fi pairing code\".", askForCode = true)
+                "Type the 6 digits shown under \"Wi-Fi pairing code\" and tap send.", askForCode = true)
             return
         }
-        PairingSetup.notify(app, "Pairing…", "Setting up Atomic Clock.", askForCode = false)
+        PairingSetup.notify(app, "Pairing…", "Connecting Atomic Clock to Wireless debugging. This takes a few seconds.",
+            askForCode = false, openSetup = true)
         val pending = goAsync()
         Thread {
             try {
                 PairingSetup.pairAndGrant(app, code)
+                PairingSetup.recordPairedFromReceiver(app)
                 AutoSync.schedule(app)
-                PairingSetup.notify(app, "Atomic Clock is set up",
-                    "Go back to Atomic Clock and press Set system clock. Wireless debugging was " +
-                        "switched off again; the app turns it on by itself when needed.", askForCode = false)
+                PairingSetup.notify(app, "Atomic Clock is set up ✓",
+                    "Tap to go back to Atomic Clock. Wireless debugging was switched off again; " +
+                        "the app turns it on by itself for a few seconds whenever it sets the clock.",
+                    askForCode = false)
             } catch (e: Exception) {
-                PairingSetup.notify(app, "Setup didn't finish",
-                    (e.message ?: "Something went wrong.") + " Enter a code to try again.", askForCode = true)
+                val message = e.message ?: "Something went wrong."
+                PairingSetup.recordErrorFromReceiver(app, message)
+                PairingSetup.notify(app, "That didn't work, try again",
+                    "$message In Wireless debugging, tap \"Pair device with pairing code\" for a new code, " +
+                        "then enter it here.", askForCode = true)
             } finally {
                 pending.finish()
             }

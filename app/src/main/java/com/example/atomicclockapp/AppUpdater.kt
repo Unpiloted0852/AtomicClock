@@ -1,6 +1,5 @@
 package com.example.atomicclockapp
 
-import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -36,7 +35,7 @@ import java.util.concurrent.TimeUnit
  * An update only installs over a build signed with the same key as the
  * release APK, so a debug build cannot update itself this way.
  */
-class AppUpdater(private val activity: Activity) {
+class AppUpdater(private val context: Context) {
 
     data class Release(val versionName: String, val apkUrl: String)
 
@@ -61,9 +60,9 @@ class AppUpdater(private val activity: Activity) {
      * did not happen ("cancelled" if the user backed out).
      */
     suspend fun downloadAndInstall(release: Release, onProgress: (Int) -> Unit): String? {
-        val installer = activity.packageManager.packageInstaller
+        val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(activity.packageName)
+        params.setAppPackageName(context.packageName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
@@ -77,7 +76,7 @@ class AppUpdater(private val activity: Activity) {
                 when (status) {
                     PackageInstaller.STATUS_PENDING_USER_ACTION ->
                         IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
-                            ?.let { activity.startActivity(it) }
+                            ?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     PackageInstaller.STATUS_SUCCESS -> result.complete(null)
                     PackageInstaller.STATUS_FAILURE_ABORTED -> result.complete("cancelled")
                     else -> result.complete(
@@ -86,9 +85,9 @@ class AppUpdater(private val activity: Activity) {
                 }
             }
         }
-        val action = activity.packageName + ".UPDATE_STATUS"
+        val action = context.packageName + ".UPDATE_STATUS"
         ContextCompat.registerReceiver(
-            activity, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED
+            context, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
         var sessionId = -1
@@ -128,7 +127,7 @@ class AppUpdater(private val activity: Activity) {
                     var flags = PendingIntent.FLAG_UPDATE_CURRENT
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags = flags or PendingIntent.FLAG_MUTABLE
                     val callback = PendingIntent.getBroadcast(
-                        activity, sessionId, Intent(action).setPackage(activity.packageName), flags
+                        context, sessionId, Intent(action).setPackage(context.packageName), flags
                     )
                     session.commit(callback.intentSender)
                     committed = true
@@ -141,7 +140,7 @@ class AppUpdater(private val activity: Activity) {
             return e.message ?: "download failed"
         } finally {
             if (!committed && sessionId != -1) runCatching { installer.abandonSession(sessionId) }
-            activity.unregisterReceiver(receiver)
+            context.unregisterReceiver(receiver)
         }
     }
 
@@ -167,7 +166,7 @@ class AppUpdater(private val activity: Activity) {
     }
 
     private fun installedVersion(): String =
-        activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
 
     companion object {
         private const val LATEST_RELEASE_URL =

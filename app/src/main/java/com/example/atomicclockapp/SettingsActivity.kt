@@ -90,6 +90,13 @@ class SettingsActivity : AppCompatActivity() {
 
         content.addView(sectionTitle("Phone clock").apply { setPadding(0, px(28), 0, px(10)) })
         val phone = card()
+        val setUp = SystemClockSetter.isSetUp(this)
+        phone.addView(linkRow(if (setUp) "Pair again" else "Set up clock setting",
+            if (setUp) "Use this if setting the clock stops working" else
+                "Step-by-step, about 2 minutes, no computer needed") {
+            startActivity(Intent(this, SetupActivity::class.java))
+        })
+        phone.addView(divider())
         phone.addView(autoSyncRow())
         phone.addView(divider())
         phone.addView(linkRow("Check every ${AutoSync.describe(AutoSync.intervalMinutes(this))}",
@@ -111,7 +118,11 @@ class SettingsActivity : AppCompatActivity() {
         content.addView(sectionTitle("About").apply { setPadding(0, px(28), 0, px(10)) })
         val about = card()
         val version = packageManager.getPackageInfo(packageName, 0).versionName
-        about.addView(linkRow("Atomic Clock $version", "Source code and releases on GitHub") {
+        about.addView(linkRow("Check for updates", "Atomic Clock $version · also checks by itself twice a day") {
+            checkForUpdates()
+        })
+        about.addView(divider())
+        about.addView(linkRow("Source code and releases", "github.com/Unpiloted0852/AtomicClock") {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Unpiloted0852/AtomicClock")))
         })
         content.addView(about)
@@ -381,6 +392,35 @@ class SettingsActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, on -> AutoSync.setEnabled(this@SettingsActivity, on) }
         })
         return row
+    }
+
+    private fun checkForUpdates() {
+        val updater = AppUpdater(this)
+        android.widget.Toast.makeText(this, "Checking…", android.widget.Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val release = updater.checkForUpdate()
+            if (release == null) {
+                android.widget.Toast.makeText(this@SettingsActivity, "You have the latest version",
+                    android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            AlertDialog.Builder(this@SettingsActivity)
+                .setTitle("Version ${release.versionName} is available")
+                .setMessage("Install it now? Atomic Clock closes while it updates; open it again afterwards.")
+                .setPositiveButton("Install") { _, _ ->
+                    android.widget.Toast.makeText(this@SettingsActivity, "Downloading update…",
+                        android.widget.Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch {
+                        val error = updater.downloadAndInstall(release) {}
+                        if (error != null && error != "cancelled") {
+                            android.widget.Toast.makeText(this@SettingsActivity, "Update failed: $error",
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                .setNegativeButton("Later", null)
+                .show()
+        }
     }
 
     private fun pickInterval() {

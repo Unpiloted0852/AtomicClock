@@ -23,7 +23,10 @@ import io.github.muntashirakon.adb.AdbPairingRequiredException
 object SystemClockSetter {
 
     /** The one-time setup has not been done (or was undone); show [PairingSetup]. */
-    class NotSetUpException : Exception("One-time setup needed")
+    open class NotSetUpException(message: String = "One-time setup needed") : Exception(message)
+
+    /** Was set up, but Wireless debugging no longer accepts the app: pair again. */
+    class PairingLostException : NotSetUpException("Pairing with Wireless debugging was lost")
 
     private const val LEGACY_ADB_PORT = 5555
     private const val WIFI_DEBUG_SETTING = "adb_wifi_enabled"
@@ -95,11 +98,18 @@ object SystemClockSetter {
         }
         try {
             onStatus("Finding Wireless debugging...")
-            if (AdbPorts.findConnectPort(context, adb, onStatus)) return turnedOn
-            throw IllegalStateException("Couldn't find Wireless debugging. Is Wi-Fi connected?")
+            when (AdbPorts.findConnectPort(context, adb, onStatus)) {
+                AdbPorts.Result.CONNECTED -> return turnedOn
+                AdbPorts.Result.REFUSED -> throw PairingLostException()
+                AdbPorts.Result.NOT_FOUND ->
+                    throw IllegalStateException("Couldn't find Wireless debugging. Is Wi-Fi connected?")
+            }
         } catch (e: AdbPairingRequiredException) {
             if (turnedOn) setWifiDebugging(context, false)
-            throw NotSetUpException()
+            throw PairingLostException()
+        } catch (e: PairingLostException) {
+            if (turnedOn) setWifiDebugging(context, false)
+            throw e
         } catch (e: Exception) {
             if (turnedOn) setWifiDebugging(context, false)
             throw IllegalStateException(e.message ?: "Could not connect to adb (${e.javaClass.simpleName})", e)

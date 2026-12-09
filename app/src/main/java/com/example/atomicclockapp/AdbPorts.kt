@@ -1,6 +1,8 @@
 package com.example.atomicclockapp
 
 import android.content.Context
+import android.util.Log
+import io.github.muntashirakon.adb.AdbAuthenticationFailedException
 import io.github.muntashirakon.adb.android.AdbMdns
 import java.io.File
 import java.net.InetAddress
@@ -18,6 +20,8 @@ import java.util.concurrent.TimeUnit
  * [findConnectPort] falls back to checking the phone's own ports directly.
  */
 object AdbPorts {
+    private const val TAG = "AtomicClock"
+
 
     /** Waits up to [timeoutMs] for this phone's own mDNS announcement of [serviceType]. */
     fun viaMdns(context: Context, serviceType: String, timeoutMs: Long): Pair<InetAddress, Int>? {
@@ -39,16 +43,27 @@ object AdbPorts {
         return found
     }
 
+    enum class Result {
+        CONNECTED,
+        /** Wireless debugging answered but refused this app: its pairing was removed. */
+        REFUSED,
+        NOT_FOUND,
+    }
+
     /**
      * Connects [adb] to Wireless debugging: by its mDNS announcement if that arrives
      * quickly, otherwise by trying each open port on this phone in Android's random-port
-     * range. Returns false if neither finds it.
+     * range.
      */
-    fun findConnectPort(context: Context, adb: AdbClient, onStatus: (String) -> Unit): Boolean {
+    fun findConnectPort(context: Context, adb: AdbClient, onStatus: (String) -> Unit): Result {
+        var refused = false
         viaMdns(context, AdbMdns.SERVICE_TYPE_TLS_CONNECT, 4_000)?.let { (host, port) ->
             try {
-                if (adb.connect(host.hostAddress, port)) return true
-            } catch (_: Exception) {
+                if (adb.connect(host.hostAddress, port)) return Result.CONNECTED
+            } catch (e: Exception) {
+                Log.w(TAG, "Wireless debugging at port $port refused the connection", e)
+                // The port is certainly Wireless debugging, so this app isn't trusted any more.
+                refused = true
             }
         }
         onStatus("Searching for Wireless debugging...")
@@ -57,17 +72,29 @@ object AdbPorts {
             val candidate = AdbClient(context).apply { setTimeout(4, TimeUnit.SECONDS) }
             val ok = try {
                 candidate.connect("127.0.0.1", port)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Port $port: ${e.javaClass.simpleName}: ${e.message}")
+                if (looksLikeRefusal(e)) refused = true
                 false
             } finally {
                 candidate.closeQuietly()
             }
             if (ok) {
                 try {
-                    if (adb.connect("127.0.0.1", port)) return true
+                    if (adb.connect("127.0.0.1", port)) return Result.CONNECTED
                 } catch (_: Exception) {
                 }
             }
+        }
+        return if (refused) Result.REFUSED else Result.NOT_FOUND
+    }
+
+    /** A TLS handshake or adb sign-in failure: something spoke adb but didn't accept our key. */
+    private fun looksLikeRefusal(e: Throwable): Boolean {
+        var t: Throwable? = e
+        while (t != null) {
+            if (t is javax.net.ssl.SSLException || t is AdbAuthenticationFailedException) return true
+            t = t.cause
         }
         return false
     }
