@@ -3,6 +3,7 @@ package com.example.atomicclockapp
 import android.content.Context
 import android.util.Log
 import io.github.muntashirakon.adb.AdbAuthenticationFailedException
+import io.github.muntashirakon.adb.AdbPairingRequiredException
 import io.github.muntashirakon.adb.android.AdbMdns
 import java.io.File
 import java.net.InetAddress
@@ -63,6 +64,8 @@ object AdbPorts {
             } catch (e: Exception) {
                 Log.w(TAG, "Wireless debugging at port $port refused the connection", e)
                 // The port is certainly Wireless debugging, so this app isn't trusted any more.
+                // A plain "pairing required" answer settles it; no need to search further.
+                if (e is AdbPairingRequiredException) return Result.REFUSED
                 refused = true
             }
         }
@@ -93,7 +96,8 @@ object AdbPorts {
     private fun looksLikeRefusal(e: Throwable): Boolean {
         var t: Throwable? = e
         while (t != null) {
-            if (t is javax.net.ssl.SSLException || t is AdbAuthenticationFailedException) return true
+            if (t is javax.net.ssl.SSLException || t is AdbAuthenticationFailedException ||
+                t is AdbPairingRequiredException) return true
             t = t.cause
         }
         return false
